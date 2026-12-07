@@ -1,6 +1,10 @@
 // NetBijak.com - GA4 + Meta Pixel + 自建流量统计
 
 (function () {
+  // 防止重复载入（site.js 和页面本身都可能引入 tracking.js）
+  if (window.__nbTrackingLoaded) return;
+  window.__nbTrackingLoaded = true;
+
   // ===== Google tag (gtag.js) - GA4 =====
   var gaScript = document.createElement("script");
   gaScript.async = true;
@@ -59,8 +63,7 @@
     nbInsertRow("page_views", { page_path: window.location.pathname });
   }
 
-  function nbExtractProviderSlugFromUrl(href) {
-    // 尝试从当前页面网址推断运营商 slug（例如 /unifi/xxx/ 或 unifi/plan/?slug=）
+  function nbExtractProviderSlugFromUrl() {
     var path = window.location.pathname;
     var knownProviders = ["unifi-business", "maxis-business", "time-business", "unifi", "maxis", "celcomdigi", "time", "yes", "umobile"];
     for (var i = 0; i < knownProviders.length; i++) {
@@ -71,23 +74,52 @@
     return null;
   }
 
+  function nbIsWhatsAppLink(link) {
+    var href = (link.getAttribute("href") || "").toLowerCase();
+    return (
+      href.indexOf("wa.me/") !== -1 ||
+      href.indexOf("api.whatsapp.com") !== -1 ||
+      href.indexOf("whatsapp.com/send") !== -1
+    );
+  }
+
+  var nbLastWaClickAt = 0;
+
   function nbTrackWhatsAppClicks() {
     document.addEventListener("click", function (e) {
-      var link = e.target.closest && e.target.closest("a.wa-btn");
-      if (!link) return;
+      var link = e.target.closest && e.target.closest("a");
+      if (!link || !nbIsWhatsAppLink(link)) return;
 
-      var providerSlug = nbExtractProviderSlugFromUrl(link.href);
+      // 1 秒内重复触发只算一次，避免连点或事件重复
+      var now = Date.now();
+      if (now - nbLastWaClickAt < 1000) return;
+      nbLastWaClickAt = now;
 
+      var providerSlug = nbExtractProviderSlugFromUrl();
+      var pagePath = window.location.pathname;
+
+      // 1) 自建统计
       nbInsertRow("whatsapp_clicks", {
         provider_slug: providerSlug,
-        page_path: window.location.pathname,
+        page_path: pagePath,
       });
 
+      // 2) Meta Pixel：Lead 事件
       if (typeof fbq === "function") {
         fbq("track", "Lead", {
           content_name: providerSlug || "unspecified",
           content_category: "whatsapp_click",
-          page_path: window.location.pathname,
+          page_path: pagePath,
+        });
+      }
+
+      // 3) Google GA4：generate_lead 事件
+      if (typeof gtag === "function") {
+        gtag("event", "generate_lead", {
+          lead_source: "whatsapp",
+          provider: providerSlug || "unspecified",
+          page_path: pagePath,
+          transport_type: "beacon",
         });
       }
     });
